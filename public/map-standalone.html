@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUNPLAY 3D Perceptual Map</title>
+<style>
+  :root { --bg:#111110; --ink:#e6e6e0; --dim:#8a8a82; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); overflow:hidden; }
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); }
+  #app { position:fixed; inset:0; }
+  canvas { display:block; }
+
+  #ui-top { position:absolute; left:20px; top:18px; z-index:10; display:flex; flex-direction:column; gap:8px; pointer-events:none; }
+  #views { display:flex; flex-wrap:wrap; gap:6px; pointer-events:auto; }
+  #views button {
+    height:32px; padding:0 12px; font:500 12px/1 inherit; color:var(--dim);
+    background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.10);
+    border-radius:9px; cursor:pointer; transition:background .15s,color .15s,border-color .15s;
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
+  }
+  #views button:hover { background:rgba(255,255,255,.10); color:#d8d8d2; }
+  #views button[aria-pressed="true"] { background:rgba(255,255,255,.15); border-color:rgba(255,255,255,.25); color:#fff; }
+  #hint { font-size:11px; color:#6f6f68; }
+
+  #legend { position:absolute; left:20px; bottom:18px; z-index:10; display:flex; flex-wrap:wrap; gap:4px 12px; max-width:min(90vw,680px); }
+  #legend button {
+    padding:2px 6px; font:400 11px/1.4 inherit; color:var(--dim);
+    background:none; border:0; border-radius:4px; cursor:pointer; transition:background .15s,color .15s;
+  }
+  #legend button:hover { color:#d8d8d2; }
+  #legend button[aria-pressed="true"] { background:rgba(255,255,255,.15); color:#fff; font-weight:600; }
+  #legend.focused button:not([aria-pressed="true"]) { color:#55554f; }
+  #legend #clear { text-decoration:underline; text-underline-offset:2px; color:#6f6f68; }
+
+  #tip {
+    position:fixed; z-index:50; max-width:300px; padding:12px; pointer-events:none; opacity:0;
+    font-size:12px; line-height:1.5; color:#b4b4ac;
+    background:rgba(23,23,22,.96); border:1px solid rgba(255,255,255,.10); border-radius:10px;
+    box-shadow:0 12px 32px rgba(0,0,0,.5); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+    transition:opacity .12s;
+  }
+  #tip b { color:#fff; } #tip .parent { color:#6f6f68; }
+  #tip .scores { color:#9a9a92; margin:6px 0; } #tip .scores span { color:#5e5e58; }
+  #tip .squeeze { color:rgba(251,191,36,.85); margin-bottom:6px; }
+  #tip p { margin:0; color:#9a9a92; }
+  #fail { position:absolute; inset:0; display:grid; place-items:center; padding:24px; text-align:center; font-size:13px; color:#8a8a82; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="ui-top">
+    <div id="views"></div>
+    <span id="hint">drag to orbit · scroll to zoom · position is relative to the set · disc size ≈ market share</span>
+  </div>
+  <div id="legend"></div>
+</div>
+<div id="tip"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 }        from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+
+/* ------------------------------------------------------------------ DATA
+   Eleven brands, each the AGGREGATE of its whole range plus how consumers
+   perceive it — SUNPLAY blends the Skin Aqua daily line with the SPF120-130
+   Sport line rather than appearing twice.
+
+   price / perf / eleg are anchored judgements on 0-10. They are NOT what you
+   see on screen: layout() rescales them against the set (see below).
+
+   share is an INDICATIVE percentage of the Singapore sun-care category and is
+   the weakest number here — nobody publishes brand-level SG share for free,
+   so these are reasoned estimates from shelf breadth, editorial rankings and
+   price tier. They drive disc size, so replacing them with real figures is
+   the single highest-value correction available.                            */
+const BRANDS = [
+  { id:"SUNPLAY",      name:"SUNPLAY",           parent:"Rohto / Mentholatum",     slug:"sunplay",          price:4.0, perf:7.5, eleg:6.0, share:8,
+    note:"Skin Aqua daily gels (S$21-30/80g) blended with Sport & Ultra Shield SPF120-130 (S$19-24). The high-SPF halo lifts perceived protection; Sport textures pull elegance down." },
+  { id:"Bioré",        name:"Bioré UV",          parent:"Kao",                     slug:"biore",            price:4.0, perf:5.5, eleg:9.0, share:12,
+    note:"UV Aqua Rich range, ~S$20/50ml. The category's texture benchmark: absorbs in 30-45s, no white cast, layers under makeup. Daily-focused, 3-4h in humidity." },
+  { id:"Anessa",       name:"Anessa",            parent:"Shiseido",                slug:"anessa",           price:7.5, perf:9.0, eleg:6.5, share:11,
+    note:"Perfect UV Milk / Mild Milk / Gel, ~S$36/60ml. Aqua Booster EX strengthens on sweat, 80-min water resistance. Heavier feel, can pill under primer." },
+  { id:"Nivea Sun",    name:"Nivea Sun",         parent:"Beiersdorf",              slug:"nivea-sun",        price:2.0, perf:6.5, eleg:4.0, share:13,
+    note:"Mass body/face lotions and sprays in large formats, ~S$6/50ml equivalent. Solid water resistance, beach-first; heavier finish and cast on the face." },
+  { id:"Banana Boat",  name:"Banana Boat",       parent:"Edgewell",                slug:"banana-boat",      price:2.0, perf:7.5, eleg:2.0, share:8,
+    note:"Ultra Protect 175ml and Sport 90ml, ~S$5.50/50ml equivalent. Beach and sport lotion: genuinely water-resistant, but thick with a pronounced white cast." },
+  { id:"Neutrogena",   name:"Neutrogena",        parent:"Kenvue",                  slug:"neutrogena",       price:4.5, perf:6.5, eleg:6.0, share:7,
+    note:"Ultra Sheer / Dry-Touch / Hydro Boost, ~S$22/50ml. Mass-prestige middle: reasonable protection, decent but not J-beauty finish." },
+  { id:"Senka",        name:"Senka",             parent:"FineToday (ex-Shiseido)", slug:"senka",            price:3.5, perf:5.0, eleg:7.0, share:4,
+    note:"Perfect UV Gentle Milk / Aqua Gel, ~S$20/50ml. Alcohol- and fragrance-free, light milk texture. Daily protection only, no outdoor claim." },
+  { id:"Hada Labo",    name:"Hada Labo",         parent:"Rohto",                   slug:"hada-labo",        price:4.5, perf:5.0, eleg:7.5, share:5,
+    note:"UV Perfect Gel SPF50+ PA++++ S$37.25/90g (≈S$21/50g) plus Shirojyun UV. Moisturiser-first hybrid: convenient and comfortable, but not an outdoor product." },
+  { id:"B. of Joseon", name:"Beauty of Joseon",  parent:"Korean indie",            slug:"beauty-of-joseon", price:5.0, perf:4.5, eleg:8.5, share:3.5,
+    note:"Relief Sun Rice + Probiotics, ~S$25/50ml. Skincare-like hydrating feel with a strong texture reputation. Daily K-beauty routine product." },
+  { id:"SKIN1004",     name:"SKIN1004",          parent:"Korean indie",            slug:"skin1004",         price:6.0, perf:5.0, eleg:8.5, share:3,
+    note:"Centella Air-Fit Suncream and Hyalu-Cica Water-Fit Sun Serum, S$29.08/50ml at Watsons SG. Very light 'air-fit' texture, no cast, skincare-forward." },
+  { id:"Shiseido",     name:"Shiseido",          parent:"Shiseido",                slug:"shiseido",         price:9.5, perf:8.5, eleg:8.0, share:6,
+    note:"Perfect Sun Protector Lotion S$70, Urban Environment S$68, BB for Sports S$58. Prestige tier: elegant finishes and high protection, priced out of the target segment." },
+];
+
+const AXES = {
+  price: { name:"Price",             lo:"Budget",   hi:"Premium" },
+  perf:  { name:"Performance",       lo:"Everyday", hi:"Maximum" },
+  eleg:  { name:"Cosmetic Elegance", lo:"Heavy",    hi:"Invisible" },
+};
+
+/* --------------------------------------------------------------- LAYOUT
+   Positions are RELATIVE, not absolute. The raw scores are anchored
+   judgements, and on that basis nothing scored below 4.5 on Performance —
+   because no sunscreen sold in Watsons is actually weak at UV protection.
+   That left 45% of the Performance axis permanently empty. A perceptual map
+   compares brands against each other, not against bare skin, so each axis is
+   rescaled: weakest in the set lands at 1, strongest at 9.5.               */
+const REL_LO = 1.0, REL_HI = 9.5;
+/* Disc sizing: r ∝ √share, because the eye reads a disc's AREA rather than
+   its radius. Overlap resolution may shrink a disc below that. */
+const R_MAX = 0.9, R_MIN = 0.5, GAP = 0.12, R_FLOOR = 0.44;
+
+const rescale = (vals) => {
+  const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+  return vals.map(v => REL_LO + ((v - lo) / span) * (REL_HI - REL_LO));
+};
+const toWorld = (v) => v - 5;   // 0-10 score space -> world, so 5 sits at the origin
+
+function layout() {
+  const price = rescale(BRANDS.map(b => b.price));
+  const perf  = rescale(BRANDS.map(b => b.perf));
+  const eleg  = rescale(BRANDS.map(b => b.eleg));
+  const pos = BRANDS.map((_, i) => [toWorld(price[i]), toWorld(perf[i]), toWorld(eleg[i])]);
+
+  const roots = BRANDS.map(b => Math.sqrt(b.share));
+  const lo = Math.min(...roots), hi = Math.max(...roots), span = (hi - lo) || 1;
+  const rIdeal = roots.map(s => R_MIN + ((s - lo) / span) * (R_MAX - R_MIN));
+  const r = rIdeal.slice();
+
+  // Relax until nothing collides; each pass shrinks a colliding pair
+  // proportionally so they stay in scale with each other while both fit.
+  for (let pass = 0; pass < 60; pass++) {
+    let touched = false;
+    for (let i = 0; i < BRANDS.length; i++) {
+      for (let j = i + 1; j < BRANDS.length; j++) {
+        const d = Math.hypot(pos[i][0]-pos[j][0], pos[i][1]-pos[j][1], pos[i][2]-pos[j][2]);
+        if (r[i] + r[j] + GAP <= d) continue;
+        const k = Math.max(0.2, (d - GAP) / (r[i] + r[j]));
+        r[i] = Math.max(R_FLOOR, r[i] * k);
+        r[j] = Math.max(R_FLOOR, r[j] * k);
+        touched = true;
+      }
+    }
+    if (!touched) break;
+  }
+
+  return BRANDS.map((brand, i) => ({
+    brand, pos: pos[i], r: r[i], rIdeal: rIdeal[i],
+    rel: { price: price[i], perf: perf[i], eleg: eleg[i] },
+  }));
+}
+const PLACED = layout();
+
+/* ----------------------------------------------------------------- SCENE */
+const HALF = 5, AXIS_END = HALF + 1.2, BG = 0x111110;
+const VIEWS = {
+  free:      { label:"3D",                     pos:[13, 10, 13] },
+  priceperf: { label:"Price × Performance",    pos:[0, 0, 19] },
+  perfeleg:  { label:"Performance × Elegance", pos:[19, 0, 0] },
+  priceeleg: { label:"Price × Elegance",       pos:[0, 19, 0.001] },
+};
+
+// Served from the project itself the logos are same-origin; pasted into a
+// CodePen they are not, which is why next.config.ts sends CORS headers for
+// /brand-logos and why crossOrigin is set below.
+const LOGO_BASE = /(^|\.)3d-perceptual-map\.vercel\.app$/.test(location.hostname)
+  ? "/brand-logos/"
+  : "https://3d-perceptual-map.vercel.app/brand-logos/";
+
+const app = document.getElementById('app');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias:true });
+} catch (e) {
+  app.innerHTML = '<div id="fail">This browser couldn’t start WebGL, so the 3D view can’t render.</div>';
+  throw e;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BG);
+const camera = new THREE.PerspectiveCamera(42, innerWidth/innerHeight, 0.1, 200);
+camera.position.set(...VIEWS.free.pos);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enablePan = false;
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 6;
+controls.maxDistance = 40;
+
+/* Text as canvas sprites. Sprites are billboarded by definition, which is
+   exactly what axis labels want, and it avoids pulling in a font loader. */
+const labels = [];
+function makeLabel(text, worldH, color, weight) {
+  const px = 96, pad = 12;
+  const font = `${weight} ${px}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  const m = document.createElement('canvas').getContext('2d');
+  m.font = font;
+  const w = Math.ceil(m.measureText(text).width) + pad * 2;
+  const h = Math.ceil(px * 1.35);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = color;
+  ctx.fillText(text, w / 2, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map:tex, transparent:true, depthWrite:false }));
+  sp.scale.set(worldH * (w / h), worldH, 1);
+  labels.push(sp);
+  return sp;
+}
+
+const lineMaterials = [];
+function fatLine(a, b, color, width, opacity) {
+  const g = new LineGeometry();
+  g.setPositions([...a, ...b]);
+  const mat = new LineMaterial({ color, linewidth:width, transparent:true, opacity, dashed:false });
+  mat.resolution.set(innerWidth, innerHeight);
+  lineMaterials.push(mat);
+  return new Line2(g, mat);
+}
+function thinLine(points, color, opacity) {
+  const g = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
+  return new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent:true, opacity }));
+}
+
+/* Ground grid — the plane of average Performance. */
+const grid = new THREE.Group();
+for (const t of [-5, -2.5, 2.5, 5]) {
+  grid.add(thinLine([[t,0,-HALF],[t,0,HALF]], 0x2e2e2b, 1));
+  grid.add(thinLine([[-HALF,0,t],[HALF,0,t]], 0x2e2e2b, 1));
+}
+grid.add(thinLine([[-HALF,0,-HALF],[HALF,0,-HALF],[HALF,0,HALF],[-HALF,0,HALF],[-HALF,0,-HALF]], 0x3a3a36, 1));
+scene.add(grid);
+
+/* An axis fades out as it turns to face the camera. An axis pointing straight
+   at you carries no readable information — it is a dot, and its labels pile
+   onto the centre of the screen. This also handles the presets for free:
+   "Price × Performance" looks down the Elegance axis, so Elegance fades on its
+   own with no special-casing anywhere. */
+const axes = [];
+function addAxis(dir, colorHex, colorCss, spec) {
+  const g = new THREE.Group();
+  const p = dir.map(d => d * AXIS_END);
+  const n = p.map(v => -v);
+  const off = 0.62;
+
+  const line = fatLine(n, p, colorHex, 1.6, 0.85);
+  g.add(line);
+
+  const nameSp = makeLabel(spec.name, 0.52, colorCss, 700);
+  nameSp.position.set(p[0] + dir[0]*off, p[1] + dir[1]*off, p[2] + dir[2]*off);
+  const hiSp = makeLabel(spec.hi + " ▸", 0.38, "#9a9a92", 400);
+  hiSp.position.set(nameSp.position.x, nameSp.position.y - 0.46, nameSp.position.z);
+  const loSp = makeLabel("◂ " + spec.lo, 0.38, "#9a9a92", 400);
+  loSp.position.set(n[0] - dir[0]*off, n[1] - dir[1]*off, n[2] - dir[2]*off);
+
+  g.add(nameSp, hiSp, loSp);
+  scene.add(g);
+  axes.push({ group:g, vec:new THREE.Vector3(...dir).normalize(), line, sprites:[nameSp, hiSp, loSp] });
+}
+addAxis([1,0,0], 0x4d94ea, "#4d94ea", AXES.price);
+addAxis([0,1,0], 0xf07a45, "#f07a45", AXES.perf);
+addAxis([0,0,1], 0x24c088, "#24c088", AXES.eleg);
+
+/* Origin marker — a flat ring, never a sphere. */
+const originRing = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d');
+    x.strokeStyle = '#6f6f68'; x.lineWidth = 6; x.beginPath(); x.arc(32,32,22,0,Math.PI*2); x.stroke();
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })(), transparent:true, opacity:0.9, depthWrite:false,
+}));
+originRing.scale.set(0.22, 0.22, 1);
+scene.add(originRing);
+
+/* A brand marker: a flat white disc that always faces the camera, sized by
+   market share, carrying the brand's logo. No sphere geometry anywhere — a
+   sphere hid the logo behind its own surface.
+
+   The logo rect is INSCRIBED in the disc: for a rect of aspect a fitting a
+   circle of radius R, h = 2R/√(a²+1) and w = a·h. Sizing it any other way
+   lets square logos push their corners past the rim. */
+const discs = [];
+const pickables = [];
+const loader = new THREE.TextureLoader();
+loader.setCrossOrigin('anonymous');
+
+for (const placed of PLACED) {
+  const { pos, r } = placed;
+  const outer = new THREE.Group();
+  outer.position.set(...pos);
+
+  // drop line to the central plane — without it, height is unjudgeable in 3D
+  const drop = thinLine([[0,-pos[1],0],[0,0,0]], 0x7d7d75, 0.28);
+  outer.add(drop);
+
+  const dotMat = new THREE.MeshBasicMaterial({ color:0x7d7d75, transparent:true, opacity:0.35 });
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(r * 0.3, 24), dotMat);
+  dot.position.y = -pos[1];
+  dot.rotation.x = -Math.PI / 2;
+  outer.add(dot);
+
+  const billboard = new THREE.Group();
+  const scaler = new THREE.Group();
+  billboard.add(scaler);
+  outer.add(billboard);
+
+  const rimMat = new THREE.MeshBasicMaterial({ color:0xc9c9c0, transparent:true, opacity:1, toneMapped:false });
+  const rim = new THREE.Mesh(new THREE.CircleGeometry(r, 48), rimMat);
+  scaler.add(rim);
+
+  const rFace = r * 0.9;
+  const faceMat = new THREE.MeshBasicMaterial({ color:0xffffff, transparent:true, opacity:1, toneMapped:false });
+  const face = new THREE.Mesh(new THREE.CircleGeometry(rFace, 48), faceMat);
+  face.position.z = 0.004;
+  scaler.add(face);
+
+  const entry = { placed, outer, billboard, scaler, rim, rimMat, faceMat, dotMat, drop,
+                  logoMat:null, hovered:false, dimmed:false };
+
+  // A disc with no logo stays a plain white circle. No text fallback — all
+  // eleven have a file, and hover still names the brand.
+  loader.load(LOGO_BASE + placed.brand.slug + ".png", (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const img = tex.image;
+    const aspect = (img && img.height) ? img.width / img.height : 1;
+    const rInner = rFace * 0.9;
+    const h = (2 * rInner) / Math.sqrt(aspect * aspect + 1);
+    const w = aspect * h;
+    const mat = new THREE.MeshBasicMaterial({ map:tex, transparent:true, toneMapped:false });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    mesh.position.z = 0.008;
+    scaler.add(mesh);
+    entry.logoMat = mat;
+  }, undefined, () => {});
+
+  rim.userData.entry = entry;
+  pickables.push(rim);
+  discs.push(entry);
+  scene.add(outer);
+}
+
+/* ------------------------------------------------------------------- UI */
+let view = 'free', focus = null;
+const goal = new THREE.Vector3(...VIEWS.free.pos);
+let flying = false;
+controls.addEventListener('start', () => { flying = false; });
+
+const viewsEl = document.getElementById('views');
+for (const [key, v] of Object.entries(VIEWS)) {
+  const b = document.createElement('button');
+  b.textContent = v.label;
+  b.setAttribute('aria-pressed', String(key === view));
+  b.onclick = () => {
+    view = key;
+    goal.set(...VIEWS[key].pos);
+    flying = true;
+    for (const el of viewsEl.children) el.setAttribute('aria-pressed', String(el === b));
+  };
+  viewsEl.appendChild(b);
+}
+
+const legendEl = document.getElementById('legend');
+function renderLegend() {
+  legendEl.innerHTML = '';
+  legendEl.classList.toggle('focused', focus !== null);
+  for (const b of BRANDS) {
+    const el = document.createElement('button');
+    el.textContent = b.id;
+    el.setAttribute('aria-pressed', String(focus === b.id));
+    el.onclick = () => { focus = (focus === b.id) ? null : b.id; renderLegend(); applyFocus(); };
+    legendEl.appendChild(el);
+  }
+  if (focus) {
+    const c = document.createElement('button');
+    c.id = 'clear'; c.textContent = 'clear';
+    c.onclick = () => { focus = null; renderLegend(); applyFocus(); };
+    legendEl.appendChild(c);
+  }
+}
+function applyFocus() {
+  for (const d of discs) {
+    d.dimmed = focus !== null && focus !== d.placed.brand.id;
+    const o = d.dimmed ? 0.2 : 1, f = d.dimmed ? 0.16 : 1;
+    d.rimMat.opacity = o;
+    d.faceMat.opacity = f;
+    if (d.logoMat) d.logoMat.opacity = f;
+    d.dotMat.opacity = d.dimmed ? 0.08 : 0.35;
+    d.drop.material.opacity = d.dimmed ? 0.06 : 0.28;
+  }
+}
+renderLegend();
+
+const tip = document.getElementById('tip');
+const ray = new THREE.Raycaster();
+const ptr = new THREE.Vector2();
+let hoverEntry = null;
+
+function showTip(entry, x, y) {
+  const { brand, rel, r, rIdeal } = entry.placed;
+  const squeezed = r < rIdeal - 1e-6;
+  tip.innerHTML =
+    `<div><b>${brand.name}</b> <span class="parent">· ${brand.parent}</span></div>` +
+    `<div class="scores">Price ${rel.price.toFixed(1)} · Performance ${rel.perf.toFixed(1)} · Elegance ${rel.eleg.toFixed(1)}` +
+    `<span> (relative to set, 1–9.5)</span><br>~${brand.share}% share</div>` +
+    (squeezed ? `<div class="squeeze">disc shrunk ${Math.round((1 - r / rIdeal) * 100)}% to clear its neighbours — size understates share here</div>` : '') +
+    `<p>${brand.note}</p>`;
+  tip.style.opacity = '1';
+  tip.style.left = Math.min(x + 16, innerWidth  - 320) + 'px';
+  tip.style.top  = Math.min(y + 16, innerHeight - 220) + 'px';
+}
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  ptr.x = (e.clientX / innerWidth) * 2 - 1;
+  ptr.y = -(e.clientY / innerHeight) * 2 + 1;
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(pickables, false)[0];
+  const entry = hit ? hit.object.userData.entry : null;
+  if (entry !== hoverEntry) {
+    if (hoverEntry) hoverEntry.hovered = false;
+    hoverEntry = entry;
+    if (entry) entry.hovered = true;
+  }
+  if (entry) showTip(entry, e.clientX, e.clientY); else tip.style.opacity = '0';
+});
+renderer.domElement.addEventListener('pointerleave', () => {
+  if (hoverEntry) hoverEntry.hovered = false;
+  hoverEntry = null; tip.style.opacity = '0';
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  for (const m of lineMaterials) m.resolution.set(innerWidth, innerHeight);
+});
+
+/* ------------------------------------------------------------------ LOOP */
+const origin = new THREE.Vector3(0, 0, 0);
+const camDir = new THREE.Vector3();
+const scaleTarget = new THREE.Vector3();
+
+renderer.setAnimationLoop(() => {
+  if (flying) {
+    camera.position.lerp(goal, 0.1);
+    controls.target.lerp(origin, 0.1);
+    if (camera.position.distanceTo(goal) < 0.05) {
+      camera.position.copy(goal);
+      controls.target.copy(origin);
+      flying = false;
+    }
+  }
+  controls.update();
+
+  // controls always target the origin, so the camera's position IS the view
+  // direction from the centre of the plot
+  camDir.copy(camera.position).normalize();
+  for (const ax of axes) {
+    const facing = Math.abs(ax.vec.dot(camDir));          // 1 = pointing at camera
+    const vis = THREE.MathUtils.clamp((0.93 - facing) / 0.2, 0, 1);
+    ax.group.visible = vis > 0.001;
+    ax.line.material.opacity = 0.85 * vis;
+    for (const s of ax.sprites) s.material.opacity = vis;
+  }
+
+  for (const d of discs) {
+    d.billboard.quaternion.copy(camera.quaternion);
+    const t = d.hovered ? 1.16 : 1;
+    scaleTarget.set(t, t, t);
+    d.scaler.scale.lerp(scaleTarget, 0.18);
+    d.rimMat.color.set(d.hovered ? 0xffffff : 0xc9c9c0);
+  }
+
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
