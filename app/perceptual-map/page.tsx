@@ -29,14 +29,22 @@ export const metadata: Metadata = {
       { url: PAGE_URL, secureUrl: PAGE_URL, type: "text/html", width: 1280, height: 720 },
     ],
   },
+  // Exactly ONE twitter:card must be emitted. Setting these through `other`
+  // let Next.js also generate its own `twitter:card: summary` from openGraph,
+  // so the page advertised two card types at once and Iframely saw
+  // `card: ["player", "summary"]` — ambiguous, and no player embed came back.
+  // Declaring the card through Next's own `twitter` field replaces that block
+  // rather than adding to it.
+  twitter: {
+    card: "player",
+    title: "SUNPLAY 3D Perceptual Map",
+    description: BLURB,
+    players: [
+      { playerUrl: PAGE_URL, streamUrl: PAGE_URL, width: 1280, height: 720 },
+    ],
+  },
   other: {
     "og:video:iframe": PAGE_URL,
-    "twitter:card": "player",
-    "twitter:title": "SUNPLAY 3D Perceptual Map",
-    "twitter:description": BLURB,
-    "twitter:player": PAGE_URL,
-    "twitter:player:width": "1280",
-    "twitter:player:height": "720",
   },
 }
 
