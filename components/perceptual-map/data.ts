@@ -40,7 +40,7 @@ export interface Brand {
 
 export const BRANDS: Brand[] = [
   { id: "SUNPLAY", name: "SUNPLAY", parent: "Rohto / Mentholatum", slug: "sunplay",
-    color: "#4d94ea", price: 4.0, perf: 7.5, eleg: 6.0, share: 8, hero: true,
+    color: "#4d94ea", price: 3.5, perf: 7.8, eleg: 6.0, share: 8, hero: true,
     note: "Skin Aqua daily gels (S$21-30/80g) blended with Sport & Ultra Shield SPF120-130 (S$19-24). The high-SPF halo lifts perceived protection; Sport textures pull elegance down." },
   { id: "Bioré", name: "Bioré UV", parent: "Kao", slug: "biore",
     color: "#f07a45", price: 4.0, perf: 5.5, eleg: 9.0, share: 12,
